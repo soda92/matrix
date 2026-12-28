@@ -19,6 +19,7 @@ type palette struct {
 	arena     []byte
 	truecolor bool
 	table     []rgb // 256-color fallback table
+	bgCode    []byte
 }
 
 type rgb struct{ r, g, b uint8 }
@@ -57,6 +58,31 @@ func (p *palette) update(hue, sat float64) {
 		p.arena = appendColor(p.arena, r, g, b, p.truecolor, p.table)
 		p.codes[i] = p.arena[start:len(p.arena)]
 	}
+}
+
+// setBackground sets the canvas color painted behind every frame. With ok
+// false the terminal's own background is used.
+func (p *palette) setBackground(c rgb, ok bool) {
+	if !ok {
+		p.bgCode = nil
+		return
+	}
+	buf := make([]byte, 0, 22)
+	if p.truecolor {
+		buf = append(buf, "\x1b[48;2;"...)
+		buf = strconv.AppendUint(buf, uint64(c.r), 10)
+		buf = append(buf, ';')
+		buf = strconv.AppendUint(buf, uint64(c.g), 10)
+		buf = append(buf, ';')
+		buf = strconv.AppendUint(buf, uint64(c.b), 10)
+		buf = append(buf, 'm')
+	} else {
+		idx := nearest256(c.r, c.g, c.b, p.table)
+		buf = append(buf, "\x1b[48;5;"...)
+		buf = strconv.AppendUint(buf, uint64(idx), 10)
+		buf = append(buf, 'm')
+	}
+	p.bgCode = buf
 }
 
 // levelFor quantizes intensity into 0 (blank) or 1..levels.

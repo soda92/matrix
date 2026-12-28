@@ -87,20 +87,21 @@ func TestWideRenderingFillsTerminalWidth(t *testing.T) {
 		cfg := testConfig()
 		cfg.wide = true
 		cfg.chars = splitRunes("漢字日本語한국어ab")
-		m := newMatrix(cfg, termW, 8, 9)
+		s := newRainScene(cfg, termW, 8, 9)
 		pal := newPalette(true)
 		pal.update(0.33, 1)
 		frame := newFrameBuf(termW, 8)
 
 		for i := 0; i < 40; i++ {
-			m.update(0.05)
-			out := frame.draw(m, pal, false)
-			rows := parseFrameRows(t, out, m.h)
+			s.update(0.05)
+			v := s.render()
+			out := frame.draw(v, pal, false)
+			rows := parseFrameRows(t, out, v.h)
 			for y, row := range rows {
 				want := termW
-				if m.w*m.cellW > termW {
+				if v.w*v.cellW > termW {
 					// One-column terminal cannot fit a wide glyph.
-					want = m.w * m.cellW
+					want = v.w * v.cellW
 				}
 				if got := displayWidth(row); got != want {
 					t.Fatalf("termW=%d frame %d row %d: width %d, want %d", termW, i, y, got, want)

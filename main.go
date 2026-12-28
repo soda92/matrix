@@ -36,19 +36,22 @@ type scheme struct {
 	hue      float64
 	sat      float64
 	hueSpeed float64
+	bg       [3]uint8
+	hasBG    bool
 }
 
 var schemes = map[string]scheme{
-	"green":   {hue: 0.33, sat: 1.0},
-	"red":     {hue: 0.00, sat: 1.0},
-	"orange":  {hue: 0.07, sat: 1.0},
-	"yellow":  {hue: 0.15, sat: 1.0},
-	"cyan":    {hue: 0.50, sat: 1.0},
-	"blue":    {hue: 0.62, sat: 1.0},
-	"purple":  {hue: 0.78, sat: 1.0},
-	"magenta": {hue: 0.90, sat: 1.0},
-	"white":   {hue: 0.33, sat: 0.12},
-	"rainbow": {hue: 0.33, sat: 1.0, hueSpeed: 0.12},
+	"green":     {hue: 0.33, sat: 1.0},
+	"red":       {hue: 0.00, sat: 1.0},
+	"orange":    {hue: 0.07, sat: 1.0},
+	"yellow":    {hue: 0.15, sat: 1.0},
+	"cyan":      {hue: 0.50, sat: 1.0},
+	"blue":      {hue: 0.62, sat: 1.0},
+	"purple":    {hue: 0.78, sat: 1.0},
+	"magenta":   {hue: 0.90, sat: 1.0},
+	"white":     {hue: 0.33, sat: 0.12},
+	"rainbow":   {hue: 0.33, sat: 1.0, hueSpeed: 0.12},
+	"blueprint": {hue: 0.62, sat: 0.95, bg: [3]uint8{4, 10, 30}, hasBG: true},
 }
 
 // schemeOrder is the order used by the 1-9/0 keyboard shortcuts.
@@ -57,10 +60,25 @@ var schemeOrder = []string{
 	"blue", "purple", "magenta", "white", "rainbow",
 }
 
+// modeOrder is the order used when cycling render modes at runtime.
+var modeOrder = []string{"rain", "corridor"}
+
+func normalizeMode(s string) (string, error) {
+	switch strings.ToLower(s) {
+	case "", "rain", "2d", "flat":
+		return "rain", nil
+	case "corridor", "walls", "wall", "box", "hall", "hallway", "3d":
+		return "corridor", nil
+	default:
+		return "", fmt.Errorf("unknown mode %q (try rain, corridor)", s)
+	}
+}
+
 type options struct {
 	cfg    config
 	name   string
 	lang   string
+	mode   string
 	seed   int64
 	frames int
 	width  int
@@ -71,7 +89,8 @@ type app struct {
 	cfg      config
 	name     string
 	langName string
-	m        *matrix
+	mode     string
+	sc       scene
 	pal      *palette
 	frame    *frameBuf
 	out      *bufio.Writer
@@ -125,18 +144,32 @@ func newApp(opt options) *app {
 	if seed < 0 {
 		seed = time.Now().UnixNano()
 	}
+	mode := opt.mode
+	if mode == "" {
+		mode = "rain"
+	}
+	pal := newPalette(opt.cfg.truecolor)
+	pal.setBackground(rgb{opt.cfg.bg[0], opt.cfg.bg[1], opt.cfg.bg[2]}, opt.cfg.hasBG)
 	return &app{
 		cfg:      opt.cfg,
 		name:     opt.name,
 		langName: opt.lang,
-		m:        newMatrix(opt.cfg, w, h, seed),
-		pal:      newPalette(opt.cfg.truecolor),
+		mode:     mode,
+		sc:       newScene(opt.cfg, mode, w, h, seed),
+		pal:      pal,
 		frame:    newFrameBuf(w, h),
 		out:      bufio.NewWriterSize(os.Stdout, 1<<18),
 		term:     &termState{fd: int(os.Stdin.Fd())},
 		hue:      opt.cfg.hue,
 		frames:   opt.frames,
 	}
+}
+
+func newScene(cfg config, mode string, termW, termH int, seed int64) scene {
+	if mode == "corridor" {
+		return newCorridorScene(cfg, termW, termH, seed)
+	}
+	return newRainScene(cfg, termW, termH, seed)
 }
 
 func (a *app) run() error {
@@ -180,7 +213,7 @@ func (a *app) run() error {
 				return errQuit
 			}
 			if !a.paused {
-				a.m.update(dt)
+				a.sc.update(dt)
 				a.hue += dt * a.cfg.hueSpeed
 			}
 			a.checkResize(now)
@@ -203,10 +236,10 @@ func (a *app) run() error {
 func (a *app) runFrames() error {
 	dt := 1 / float64(a.cfg.fps)
 	for i := 0; i < a.frames; i++ {
-		a.m.update(dt)
+		a.sc.update(dt)
 		a.hue += dt * a.cfg.hueSpeed
 		a.pal.update(a.hue, a.cfg.sat)
-		if _, err := a.out.Write(a.frame.draw(a.m, a.pal, a.cfg.bold)); err != nil {
+		if _, err := a.out.Write(a.frame.draw(a.sc.render(), a.pal, a.cfg.bold)); err != nil {
 			return writeErr(err)
 		}
 	}
@@ -215,7 +248,7 @@ func (a *app) runFrames() error {
 
 func (a *app) render() error {
 	a.pal.update(a.hue, a.cfg.sat)
-	frame := a.frame.draw(a.m, a.pal, a.cfg.bold)
+	frame := a.frame.draw(a.sc.render(), a.pal, a.cfg.bold)
 	if _, err := a.out.Write(frame); err != nil {
 		return writeErr(err)
 	}
@@ -233,10 +266,11 @@ func (a *app) checkResize(now time.Time) {
 	}
 	a.lastSizeCheck = now
 	w, h := termSize()
-	if w == a.m.termW && h == a.m.h {
+	curW, curH := a.sc.geometry()
+	if w == curW && h == curH {
 		return
 	}
-	a.m.resize(w, h)
+	a.sc.resize(w, h)
 	a.frame = newFrameBuf(w, h)
 	a.out.WriteString("\x1b[2J")
 }
@@ -286,6 +320,10 @@ func (a *app) handleKey(b byte) bool {
 		}
 	case 'l', 'L':
 		a.nextLang()
+	case 'm', 'M':
+		a.cycleMode()
+	case 'b', 'B':
+		a.applyScheme("blueprint")
 	case '1', '2', '3', '4', '5', '6', '7', '8', '9', '0':
 		idx := int(b - '1')
 		if b == '0' {
@@ -307,7 +345,10 @@ func (a *app) applyScheme(name string) {
 	a.cfg.hue = s.hue
 	a.cfg.sat = s.sat
 	a.cfg.hueSpeed = s.hueSpeed
+	a.cfg.bg = s.bg
+	a.cfg.hasBG = s.hasBG
 	a.hue = s.hue
+	a.pal.setBackground(rgb{s.bg[0], s.bg[1], s.bg[2]}, s.hasBG)
 }
 
 func (a *app) applyLang(name string) {
@@ -316,12 +357,32 @@ func (a *app) applyLang(name string) {
 		return
 	}
 	a.langName = def.name
+	a.cfg.chars = def.chars
+	a.cfg.wide = def.wide
 	cellW := 1
 	if def.wide {
 		cellW = 2
 	}
-	a.m.setChars(def.chars, cellW)
-	a.frame = newFrameBuf(a.m.termW, a.m.h)
+	a.sc.setChars(def.chars, cellW)
+	tw, th := a.sc.geometry()
+	a.frame = newFrameBuf(tw, th)
+	a.out.WriteString("\x1b[2J")
+}
+
+// cycleMode switches between flat rain and the corridor of walls.
+func (a *app) cycleMode() {
+	idx := 0
+	for i, name := range modeOrder {
+		if name == a.mode {
+			idx = i
+			break
+		}
+	}
+	next := modeOrder[(idx+1)%len(modeOrder)]
+	tw, th := a.sc.geometry()
+	a.mode = next
+	a.sc = newScene(a.cfg, next, tw, th, time.Now().UnixNano())
+	a.frame = newFrameBuf(tw, th)
 	a.out.WriteString("\x1b[2J")
 }
 
@@ -340,7 +401,7 @@ func (a *app) setSpeed(speed float64) {
 	speed = math.Max(0.1, math.Min(10, speed))
 	ratio := speed / a.cfg.speed
 	a.cfg.speed = speed
-	a.m.scaleSpeed(ratio)
+	a.sc.scaleSpeed(ratio)
 }
 
 func (a *app) shutdown() {
@@ -429,6 +490,7 @@ func parseFlags(args []string) (options, error) {
 		densityPct = 100
 		fps        = 30
 		langName   = "classic"
+		modeName   = "rain"
 		chars      = classicChars
 		truecolor  = detectTruecolor()
 		hueDeg     = -1.0
@@ -455,6 +517,8 @@ func parseFlags(args []string) (options, error) {
 	fs.StringVar(&chars, "chars", chars, "glyph set")
 	fs.StringVar(&langName, "L", langName, "language / glyph set")
 	fs.StringVar(&langName, "lang", langName, "language / glyph set")
+	fs.StringVar(&modeName, "m", modeName, "render mode: rain, corridor")
+	fs.StringVar(&modeName, "mode", modeName, "render mode: rain, corridor")
 	fs.BoolVar(&truecolor, "T", truecolor, "force 24-bit color")
 	fs.BoolVar(&truecolor, "truecolor", truecolor, "force 24-bit color")
 	fs.BoolVar(&opt.cfg.bold, "b", false, "bold glyphs")
@@ -478,6 +542,12 @@ func parseFlags(args []string) (options, error) {
 		return opt, fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 
+	mode, err := normalizeMode(modeName)
+	if err != nil {
+		return opt, err
+	}
+	opt.mode = mode
+
 	s, ok := schemes[colorName]
 	if !ok {
 		return opt, fmt.Errorf("unknown color scheme %q (try green, rainbow, ...)", colorName)
@@ -486,6 +556,8 @@ func parseFlags(args []string) (options, error) {
 	opt.cfg.hue = s.hue
 	opt.cfg.sat = s.sat
 	opt.cfg.hueSpeed = s.hueSpeed
+	opt.cfg.bg = s.bg
+	opt.cfg.hasBG = s.hasBG
 	if hueDeg >= 0 {
 		opt.cfg.hue = hueDeg / 360
 	}
@@ -607,9 +679,12 @@ Usage:
 Options:
   -L, --lang NAME     glyph set: classic, latin, jp, cn, tw, kr
                       (default classic; aliases: ja, zh, zh-tw, ko)
+  -m, --mode MODE     render mode: rain, corridor (default rain;
+                      corridor aliases: walls, hallway)
   -C, --chars STRING  custom glyph set; overrides --lang
   -c, --color NAME    color scheme: green, red, orange, yellow, cyan,
-                      blue, purple, magenta, white, rainbow (default green)
+                      blue, purple, magenta, white, rainbow, blueprint
+                      (default green)
   -S, --speed PCT     speed percentage, 10-1000 (default 100)
   -d, --density PCT   stream density percentage, 5-300 (default 100)
   -f, --fps N         frames per second, 5-240 (default 30)
@@ -628,5 +703,7 @@ Keys:
   +, -                speed up / slow down
   1-9, 0              switch color scheme
   l                   cycle language
+  m                   cycle render mode (rain / corridor)
+  b                   switch to the blueprint palette
   r                   toggle rainbow hue rotation
 `

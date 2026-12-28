@@ -165,13 +165,13 @@ func TestHSV(t *testing.T) {
 
 func BenchmarkDraw200x60(b *testing.B) {
 	cfg := testConfig()
-	m := newMatrix(cfg, 200, 60, 5)
+	s := newRainScene(cfg, 200, 60, 5)
 	pal := newPalette(true)
 	pal.update(0.33, 1)
 	frame := newFrameBuf(200, 60)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		frame.draw(m, pal, false)
+		frame.draw(s.render(), pal, false)
 	}
 }

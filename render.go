@@ -23,33 +23,39 @@ func newFrameBuf(w, h int) *frameBuf {
 	return &frameBuf{buf: make([]byte, 0, w*h*22+h*8+64)}
 }
 
-func (f *frameBuf) draw(m *matrix, pal *palette, bold bool) []byte {
+func (f *frameBuf) draw(v view, pal *palette, bold bool) []byte {
 	buf := f.buf[:0]
 	buf = append(buf, syncStart...)
+	if len(pal.bgCode) > 0 {
+		buf = append(buf, pal.bgCode...)
+	}
 	if bold {
 		buf = append(buf, "\x1b[1m"...)
 	}
-	for y := 0; y < m.h; y++ {
+	for y := 0; y < v.h; y++ {
 		buf = appendCursor(buf, y+1)
-		row := y * m.w
-		for x := 0; x < m.w; x++ {
-			level := levelFor(m.intensity(x, y), pal.levels)
-			if level == 0 {
-				for i := 0; i < m.cellW; i++ {
+		row := y * v.w
+		for x := 0; x < v.w; x++ {
+			c := v.cells[row+x]
+			if c.lvl == 0 || c.r == 0 {
+				for i := 0; i < v.cellW; i++ {
 					buf = append(buf, ' ')
 				}
 				continue
 			}
-			r := m.glyphs[row+x]
+			level := int(c.lvl)
+			if level >= len(pal.codes) {
+				level = len(pal.codes) - 1
+			}
 			buf = append(buf, pal.codes[level]...)
-			buf = utf8.AppendRune(buf, r)
+			buf = utf8.AppendRune(buf, c.r)
 			// A narrow glyph in a wide cell needs a filler so the next
 			// glyph lands in the right terminal column.
-			if m.cellW == 2 && !isWideRune(r) {
+			if v.cellW == 2 && !isWideRune(c.r) {
 				buf = append(buf, ' ')
 			}
 		}
-		for i := 0; i < m.termW-m.w*m.cellW; i++ {
+		for i := 0; i < v.termW-v.w*v.cellW; i++ {
 			buf = append(buf, ' ')
 		}
 	}

@@ -3,7 +3,8 @@
 
 matrix can emit a fixed number of frames as ANSI art:
 
-    ./matrix --lang cn --size 96x28 --frames 72 --fps 24 --seed 7
+    ./matrix --mode corridor --color blueprint --lang cn \
+        --size 88x26 --frames 60 --fps 20 --seed 7
 
 This script parses that stream, rasterizes it with a monospace CJK font, and
 writes an animated GIF. It is only needed to regenerate docs/demo.gif; the
@@ -27,6 +28,7 @@ except ImportError:
 
 CURSOR = re.compile(rb"\x1b\[(\d+);1H")
 COLOR = re.compile(rb"\x1b\[38;2;(\d+);(\d+);(\d+)m")
+BGCOLOR = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 SGR = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 
 
@@ -116,15 +118,16 @@ def main():
     p.add_argument("--bin", default="./matrix")
     p.add_argument("--out", default="docs/demo.gif")
     p.add_argument("--lang", default="cn")
-    p.add_argument("--color", default="green")
-    p.add_argument("--size", default="96x28", help="WxH in terminal cells")
-    p.add_argument("--frames", type=int, default=72)
-    p.add_argument("--fps", type=int, default=24)
+    p.add_argument("--mode", default="corridor", help="rain or corridor (walls)")
+    p.add_argument("--color", default="blueprint")
+    p.add_argument("--size", default="88x26", help="WxH in terminal cells")
+    p.add_argument("--frames", type=int, default=60)
+    p.add_argument("--fps", type=int, default=20)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--speed", type=int, default=70)
     p.add_argument("--font", default="Noto Sans Mono CJK JP")
-    p.add_argument("--font-size", type=int, default=16)
-    p.add_argument("--background", default="#000000")
+    p.add_argument("--font-size", type=int, default=15)
+    p.add_argument("--background", default=None, help="override the frame background (default: from frames)")
     p.add_argument("--preview", help="also write the last frame as a PNG")
     args = p.parse_args()
 
@@ -134,7 +137,7 @@ def main():
         sys.exit(f"render-demo.py: bad --size {args.size!r}, want WxH")
 
     cmd = [
-        args.bin, "--lang", args.lang, "--color", args.color,
+        args.bin, "--lang", args.lang, "--color", args.color, "--mode", args.mode,
         "--size", args.size, "--frames", str(args.frames), "--fps", str(args.fps),
         "--seed", str(args.seed), "--speed", str(args.speed), "--truecolor",
     ]
@@ -142,6 +145,11 @@ def main():
     frames = parse_frames(data)
     if len(frames) != args.frames:
         sys.exit(f"render-demo.py: parsed {len(frames)} frames, expected {args.frames}")
+
+    background = args.background
+    if background is None:
+        m = BGCOLOR.search(data)
+        background = "#%02x%02x%02x" % tuple(int(v) for v in m.groups()) if m else "#000000"
 
     path, index, family = resolve_font(args.font)
     if path is None:
@@ -159,7 +167,7 @@ def main():
     cell_h = round(args.font_size * 1.35)
     ascent, _ = font.getmetrics()
 
-    images = render(frames, cols, rows, font, cell_w, cell_h, ascent, args.background)
+    images = render(frames, cols, rows, font, cell_w, cell_h, ascent, background)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     duration = max(20, round(1000 / args.fps))
     images[0].save(

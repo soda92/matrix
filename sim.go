@@ -17,6 +17,8 @@ type config struct {
 	wide      bool // glyphs occupy two terminal cells
 	truecolor bool
 	bold      bool
+	bg        [3]uint8 // canvas background; only used when hasBG is set
+	hasBG     bool
 }
 
 // column is one vertical stream. The head is measured in rows and moves down.
@@ -36,6 +38,8 @@ type matrix struct {
 	w, h   int
 	termW  int
 	cellW  int
+	wrapY  bool // toroidal vertical motion, for scrolling wall textures
+	tex    bool // denser stream coverage for surface textures
 	cols   []column
 	glyphs []rune
 	rng    *rand.Rand
@@ -49,6 +53,23 @@ func newMatrix(cfg config, termW, termH int, seed int64) *matrix {
 		m.cellW = 2
 	}
 	m.resize(termW, termH)
+	return m
+}
+
+// newTextureMatrix builds a standalone rain grid that is sampled as a wall
+// texture. With wrapY the stream trails wrap around the grid so the texture
+// can scroll forever without a seam.
+func newTextureMatrix(cfg config, w, h int, seed int64, wrapY bool) *matrix {
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	cfg.wide = false
+	m := &matrix{cfg: cfg, rng: rand.New(rand.NewSource(seed)), wrapY: wrapY, tex: true}
+	m.cellW = 1
+	m.resize(w, h)
 	return m
 }
 
@@ -125,7 +146,29 @@ func (m *matrix) newColumn(onScreen bool) column {
 
 func (m *matrix) resetColumn(c *column, onScreen bool) {
 	h := float64(m.h)
-	c.length = minTrail + m.rng.Float64()*(h*0.75)
+	if m.wrapY {
+		c.length = h * (0.30 + m.rng.Float64()*0.60)
+		if c.length < minTrail {
+			c.length = minTrail
+		}
+		if c.length > h-minTrail {
+			c.length = h - minTrail
+		}
+		c.speed = (3 + m.rng.Float64()*16) * m.cfg.speed
+		c.gain = 0.72 + m.rng.Float64()*0.28
+		c.cooldown = 0
+		c.head = m.rng.Float64() * h
+		return
+	}
+	var length float64
+	if m.tex {
+		// Surface textures should read as continuous rain walls, so they
+		// get longer, denser trails than the flat scene.
+		length = h * (0.45 + m.rng.Float64()*0.50)
+	} else {
+		length = minTrail + m.rng.Float64()*(h*0.75)
+	}
+	c.length = length
 	c.speed = (3 + m.rng.Float64()*16) * m.cfg.speed
 	c.gain = 0.72 + m.rng.Float64()*0.28
 	c.cooldown = 0
@@ -133,6 +176,10 @@ func (m *matrix) resetColumn(c *column, onScreen bool) {
 		// Start somewhere the trail is already partly visible so the
 		// screen fills up immediately on startup and on resize.
 		c.head = -c.length*0.9 + m.rng.Float64()*(h+c.length*0.9)
+	} else if m.tex {
+		// Surface textures re-enter just above the top so the next trail
+		// starts almost immediately and walls stay dense.
+		c.head = -m.rng.Float64() * h * 0.15
 	} else {
 		c.head = -c.length - m.rng.Float64()*c.length
 	}
@@ -156,6 +203,17 @@ func (m *matrix) update(dt float64) {
 
 	for x := range m.cols {
 		c := &m.cols[x]
+		if m.wrapY {
+			c.head += c.speed * dt
+			if c.head >= float64(m.h) {
+				c.head = math.Mod(c.head, float64(m.h))
+			}
+			row := int(math.Floor(c.head))
+			if row >= 0 && row < m.h {
+				m.glyphs[row*m.w+x] = m.randRune()
+			}
+			continue
+		}
 		if c.cooldown > 0 {
 			c.cooldown -= dt
 			if c.cooldown > 0 {
@@ -175,9 +233,13 @@ func (m *matrix) update(dt float64) {
 		// the top and keep it dark for a moment before it rains again.
 		if c.head-c.length > float64(m.h) {
 			m.resetColumn(c, false)
-			c.cooldown = m.rng.Float64() * 2.5 / m.cfg.density
-			if c.cooldown < 0.05 {
-				c.cooldown = 0.05
+			if m.tex {
+				c.cooldown = 0
+			} else {
+				c.cooldown = m.rng.Float64() * 2.5 / m.cfg.density
+				if c.cooldown < 0.05 {
+					c.cooldown = 0.05
+				}
 			}
 		}
 	}
@@ -188,6 +250,18 @@ func (m *matrix) update(dt float64) {
 // each column fade at its own rate without losing the bright leading glyph.
 func (m *matrix) intensity(x, y int) float64 {
 	c := &m.cols[x]
+	if m.wrapY {
+		h := float64(m.h)
+		d := math.Mod(c.head-float64(y), h)
+		if d < 0 {
+			d += h
+		}
+		if d >= c.length {
+			return 0
+		}
+		t := d / c.length
+		return (1 - t) * (1 - (1-c.gain)*t)
+	}
 	if c.cooldown > 0 {
 		return 0
 	}
