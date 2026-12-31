@@ -17,6 +17,7 @@ type config struct {
 	wide      bool // glyphs occupy two terminal cells
 	truecolor bool
 	bold      bool
+	reverse   bool
 	bg        [3]uint8 // canvas background; only used when hasBG is set
 	hasBG     bool
 }

@@ -3,12 +3,14 @@
 
 matrix can emit a fixed number of frames as ANSI art:
 
-    ./matrix --mode corridor --color blueprint --lang cn \
+    ./matrix --lang cn --color blueprint --reverse \
         --size 88x26 --frames 60 --fps 20 --seed 7
 
 This script parses that stream, rasterizes it with a monospace CJK font, and
-writes an animated GIF. It is only needed to regenerate docs/demo.gif; the
-matrix binary itself has no Python or font dependency.
+writes an animated GIF. Reverse-video cells (SGR 7 / 27) are painted as solid
+blocks with canvas-colored glyphs, matching what a terminal shows. It is only
+needed to regenerate docs/demo.gif; the matrix binary itself has no Python or
+font dependency.
 
 Requires: Python 3, Pillow, fontconfig (fc-match), and a monospace CJK font.
 On Debian/Ubuntu: python3-pil fonts-noto-cjk fontconfig
@@ -28,6 +30,7 @@ except ImportError:
 
 CURSOR = re.compile(rb"\x1b\[(\d+);1H")
 COLOR = re.compile(rb"\x1b\[38;2;(\d+);(\d+);(\d+)m")
+REVCOLOR = re.compile(rb"\x1b\[7;38;2;(\d+);(\d+);(\d+)m")
 BGCOLOR = re.compile(rb"\x1b\[48;2;(\d+);(\d+);(\d+)m")
 SGR = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 
@@ -38,37 +41,44 @@ def parse_frames(data):
         chunk = chunk.split(b"\x1b[?2026l")[0]
         rows = {}
         row = -1
+        color = (0, 0, 0)
+        rev = False
         for part in re.split(rb"(\x1b\[\d+;1H)", chunk):
             m = CURSOR.fullmatch(part)
             if m:
                 row = int(m.group(1)) - 1
-                rows[row] = b""
-            elif row >= 0:
-                rows[row] += part
-
-        parsed = {}
-        for y, segment in rows.items():
-            cells = []
-            color = (0, 0, 0)
+                rows[row] = []
+                continue
+            if row < 0:
+                continue
+            cells = rows[row]
             i = 0
-            while i < len(segment):
-                if segment[i] == 0x1B:
-                    m = COLOR.match(segment, i)
+            while i < len(part):
+                if part[i] == 0x1B:
+                    m = REVCOLOR.match(part, i)
+                    if m:
+                        color = tuple(int(v) for v in m.groups())
+                        rev = True
+                        i = m.end()
+                        continue
+                    m = COLOR.match(part, i)
                     if m:
                         color = tuple(int(v) for v in m.groups())
                         i = m.end()
                         continue
-                    m = SGR.match(segment, i)
+                    m = SGR.match(part, i)
                     if m:
+                        seq = part[i:m.end()]
+                        if seq == b"\x1b[27m" or seq == b"\x1b[0m":
+                            rev = False
                         i = m.end()
                         continue
                     i += 1
                     continue
-                ch = segment[i:].decode("utf-8", "replace")[0]
+                ch = part[i:].decode("utf-8", "replace")[0]
                 i += len(ch.encode())
-                cells.append((ch, color))
-            parsed[y] = cells
-        frames.append(parsed)
+                cells.append((ch, color, rev))
+        frames.append(rows)
     return frames
 
 
@@ -98,12 +108,20 @@ def render(frames, width, height, font, cell_w, cell_h, ascent, bg):
                 continue
             x = 0
             baseline = y * cell_h + ascent
-            for ch, color in cells:
+            for ch, color, rev in cells:
                 if x >= width:
                     break
-                if ch != " ":
+                w = 2 if is_wide(ch) else 1
+                if rev:
+                    draw.rectangle(
+                        [x * cell_w, y * cell_h, (x + w) * cell_w - 1, (y + 1) * cell_h - 1],
+                        fill=color,
+                    )
+                    if ch != " ":
+                        draw.text((x * cell_w, baseline), ch, font=font, fill=bg, anchor="ls")
+                elif ch != " ":
                     draw.text((x * cell_w, baseline), ch, font=font, fill=color, anchor="ls")
-                x += 2 if is_wide(ch) else 1
+                x += w
         images.append(img)
     return images
 
@@ -118,8 +136,9 @@ def main():
     p.add_argument("--bin", default="./matrix")
     p.add_argument("--out", default="docs/demo.gif")
     p.add_argument("--lang", default="cn")
-    p.add_argument("--mode", default="corridor", help="rain or corridor (walls)")
     p.add_argument("--color", default="blueprint")
+    p.add_argument("--reverse", action=argparse.BooleanOptionalAction, default=True,
+                   help="render reverse-video cells (default: on)")
     p.add_argument("--size", default="88x26", help="WxH in terminal cells")
     p.add_argument("--frames", type=int, default=60)
     p.add_argument("--fps", type=int, default=20)
@@ -137,10 +156,12 @@ def main():
         sys.exit(f"render-demo.py: bad --size {args.size!r}, want WxH")
 
     cmd = [
-        args.bin, "--lang", args.lang, "--color", args.color, "--mode", args.mode,
+        args.bin, "--lang", args.lang, "--color", args.color,
         "--size", args.size, "--frames", str(args.frames), "--fps", str(args.fps),
         "--seed", str(args.seed), "--speed", str(args.speed), "--truecolor",
     ]
+    if args.reverse:
+        cmd.append("--reverse")
     data = subprocess.check_output(cmd)
     frames = parse_frames(data)
     if len(frames) != args.frames:

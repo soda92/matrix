@@ -172,6 +172,6 @@ func BenchmarkDraw200x60(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		frame.draw(s.render(), pal, false)
+		frame.draw(s.render(), pal, false, false)
 	}
 }

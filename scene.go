@@ -13,7 +13,7 @@ type view struct {
 	cells              []cell
 }
 
-// scene is a renderable mode: the flat rain or the 3D corridor.
+// scene is the renderable flat rain implemented by the logical cell grid.
 type scene interface {
 	resize(termW, termH int)
 	update(dt float64)

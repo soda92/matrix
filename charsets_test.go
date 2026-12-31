@@ -95,7 +95,7 @@ func TestWideRenderingFillsTerminalWidth(t *testing.T) {
 		for i := 0; i < 40; i++ {
 			s.update(0.05)
 			v := s.render()
-			out := frame.draw(v, pal, false)
+			out := frame.draw(v, pal, false, false)
 			rows := parseFrameRows(t, out, v.h)
 			for y, row := range rows {
 				want := termW

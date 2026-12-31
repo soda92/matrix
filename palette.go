@@ -16,6 +16,7 @@ const (
 type palette struct {
 	levels    int
 	codes     [][]byte
+	revCodes  [][]byte // reverse-video variant of each level code
 	arena     []byte
 	truecolor bool
 	table     []rgb // 256-color fallback table
@@ -29,7 +30,8 @@ func newPalette(truecolor bool) *palette {
 		levels:    colorLevels,
 		truecolor: truecolor,
 		codes:     make([][]byte, colorLevels+1),
-		arena:     make([]byte, 0, (colorLevels+1)*22),
+		revCodes:  make([][]byte, colorLevels+1),
+		arena:     make([]byte, 0, (colorLevels+1)*44),
 	}
 	if truecolor {
 		return p
@@ -55,8 +57,11 @@ func (p *palette) update(hue, sat float64) {
 		}
 		r, g, b := hsv2rgb(hue, s, v)
 		start := len(p.arena)
-		p.arena = appendColor(p.arena, r, g, b, p.truecolor, p.table)
+		p.arena = appendColor(p.arena, r, g, b, p.truecolor, p.table, false)
 		p.codes[i] = p.arena[start:len(p.arena)]
+		start = len(p.arena)
+		p.arena = appendColor(p.arena, r, g, b, p.truecolor, p.table, true)
+		p.revCodes[i] = p.arena[start:len(p.arena)]
 	}
 }
 
@@ -97,9 +102,13 @@ func levelFor(intensity float64, levels int) int {
 	return l
 }
 
-func appendColor(dst []byte, r, g, b uint8, truecolor bool, table []rgb) []byte {
+func appendColor(dst []byte, r, g, b uint8, truecolor bool, table []rgb, reverse bool) []byte {
 	if truecolor {
-		dst = append(dst, "\x1b[38;2;"...)
+		if reverse {
+			dst = append(dst, "\x1b[7;38;2;"...)
+		} else {
+			dst = append(dst, "\x1b[38;2;"...)
+		}
 		dst = strconv.AppendUint(dst, uint64(r), 10)
 		dst = append(dst, ';')
 		dst = strconv.AppendUint(dst, uint64(g), 10)
@@ -109,7 +118,11 @@ func appendColor(dst []byte, r, g, b uint8, truecolor bool, table []rgb) []byte 
 		return dst
 	}
 	idx := nearest256(r, g, b, table)
-	dst = append(dst, "\x1b[38;5;"...)
+	if reverse {
+		dst = append(dst, "\x1b[7;38;5;"...)
+	} else {
+		dst = append(dst, "\x1b[38;5;"...)
+	}
 	dst = strconv.AppendUint(dst, uint64(idx), 10)
 	dst = append(dst, 'm')
 	return dst

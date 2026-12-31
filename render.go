@@ -23,7 +23,12 @@ func newFrameBuf(w, h int) *frameBuf {
 	return &frameBuf{buf: make([]byte, 0, w*h*22+h*8+64)}
 }
 
-func (f *frameBuf) draw(v view, pal *palette, bold bool) []byte {
+// reverseMinLevel is the lowest palette level drawn in reverse mode. Levels
+// below it are nearly canvas-colored, so skipping them keeps the block look
+// crisp and saves a full SGR sequence per cell.
+const reverseMinLevel = 3
+
+func (f *frameBuf) draw(v view, pal *palette, bold, reverse bool) []byte {
 	buf := f.buf[:0]
 	buf = append(buf, syncStart...)
 	if len(pal.bgCode) > 0 {
@@ -32,12 +37,21 @@ func (f *frameBuf) draw(v view, pal *palette, bold bool) []byte {
 	if bold {
 		buf = append(buf, "\x1b[1m"...)
 	}
+	revOn := false
 	for y := 0; y < v.h; y++ {
 		buf = appendCursor(buf, y+1)
 		row := y * v.w
 		for x := 0; x < v.w; x++ {
 			c := v.cells[row+x]
-			if c.lvl == 0 || c.r == 0 {
+			lit := c.lvl != 0 && c.r != 0
+			if lit && reverse && int(c.lvl) < reverseMinLevel {
+				lit = false
+			}
+			if !lit {
+				if revOn {
+					buf = append(buf, "\x1b[27m"...)
+					revOn = false
+				}
 				for i := 0; i < v.cellW; i++ {
 					buf = append(buf, ' ')
 				}
@@ -47,7 +61,16 @@ func (f *frameBuf) draw(v view, pal *palette, bold bool) []byte {
 			if level >= len(pal.codes) {
 				level = len(pal.codes) - 1
 			}
-			buf = append(buf, pal.codes[level]...)
+			switch {
+			case !reverse:
+				buf = append(buf, pal.codes[level]...)
+			case revOn:
+				// Already reversed: only the foreground color changes.
+				buf = append(buf, pal.codes[level]...)
+			default:
+				buf = append(buf, pal.revCodes[level]...)
+				revOn = true
+			}
 			buf = utf8.AppendRune(buf, c.r)
 			// A narrow glyph in a wide cell needs a filler so the next
 			// glyph lands in the right terminal column.
@@ -55,8 +78,14 @@ func (f *frameBuf) draw(v view, pal *palette, bold bool) []byte {
 				buf = append(buf, ' ')
 			}
 		}
-		for i := 0; i < v.termW-v.w*v.cellW; i++ {
-			buf = append(buf, ' ')
+		if leftover := v.termW - v.w*v.cellW; leftover > 0 {
+			if revOn {
+				buf = append(buf, "\x1b[27m"...)
+				revOn = false
+			}
+			for i := 0; i < leftover; i++ {
+				buf = append(buf, ' ')
+			}
 		}
 	}
 	buf = append(buf, "\x1b[0m"...)
